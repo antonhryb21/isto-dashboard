@@ -1,10 +1,10 @@
 import "server-only";
-import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, lte, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, lt, lte, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { accountSnapshots, adInsightsDaily, ads, campaigns, leadEvents, leads, regions, socialPosts, users } from "@/db/schema";
 import { businessMinutes, slaCutoff } from "@/lib/sla";
 import { romiMath } from "@/lib/money";
-import { localDate } from "@/lib/dates";
+import { dayEnd, dayStart, localDate } from "@/lib/dates";
 import type { Filters } from "@/lib/filters";
 import { SLA_LOOKBACK_DAYS, SLA_MINUTES } from "@/lib/config";
 import { CLOSED_CODES, JUNK_CODES, QUALIFIED, funnelDepth, type StatusCode } from "@/lib/statuses";
@@ -282,8 +282,9 @@ export function leadPlatformWhere(platform: string | null): SQL[] {
 
 export function leadWhere(f: Filters, from: string, to: string): SQL[] {
   const w: SQL[] = [
-    gte(leads.createdTime, new Date(from + "T00:00:00Z")),
-    lte(leads.createdTime, new Date(to + "T23:59:59Z")),
+    // Days in the ad account's timezone, like Meta's lead counts (a lead at 01:00 Dubai is that day, not the day before).
+    gte(leads.createdTime, dayStart(from)),
+    lt(leads.createdTime, dayEnd(to)),
   ];
   if (f.region) w.push(eq(leads.regionCode, f.region));
   else if (f.currencyRegions) w.push(f.currencyRegions.length ? inArray(leads.regionCode, f.currencyRegions) : sql`false`);

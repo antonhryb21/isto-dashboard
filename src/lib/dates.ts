@@ -22,3 +22,31 @@ export function daysAgo(offset: number) {
 export function minutesSince(d: Date) {
   return Math.round((Date.now() - d.getTime()) / 60_000);
 }
+
+const partsFmt = new Intl.DateTimeFormat("en-US", {
+  timeZone: APP_TIMEZONE,
+  hourCycle: "h23",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+/** How far the app timezone is ahead of UTC at a moment, in ms (Dubai: +4 h). */
+function offsetMs(d: Date) {
+  const p = Object.fromEntries(partsFmt.formatToParts(d).map((x) => [x.type, x.value]));
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(d.getTime() / 1000) * 1000;
+}
+
+/** The moment a business day (YYYY-MM-DD) starts in the app timezone, so lead counts use the same days as Meta. */
+export function dayStart(day: string): Date {
+  const guess = new Date(day + "T00:00:00Z");
+  return new Date(guess.getTime() - offsetMs(guess));
+}
+
+/** The moment the business day after `day` starts (exclusive end of a period). */
+export function dayEnd(day: string): Date {
+  return dayStart(new Date(Date.parse(day + "T00:00:00Z") + 86_400_000).toISOString().slice(0, 10));
+}
