@@ -411,3 +411,10 @@ export const igConversations = pgTable("ig_conversations", {
   partial: boolean("partial").notNull().default(false),
   seenAt: timestamp("seen_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/** Small named values the app keeps between runs (for example, when the last webhook event came). */
+export const appState = pgTable("app_state", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").$type<Record<string, unknown>>().notNull().default({}),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

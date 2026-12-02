@@ -95,12 +95,10 @@ export async function runSync(kind: SyncKind, opts: { months?: number } = {}) {
     await step("instagram", () => syncInstagram(30));
     await step("facebook", () => syncFacebook(30));
     await step("competitors", () => syncCompetitors(2));
-    await step("direct", async () => {
-      const r = await syncDirect();
-      if (!r.ok) throw new Error(r.text);
-      return r;
+    await step("smm", async () => {
+      await syncDirect();
+      return refreshSmm();
     });
-    await step("smm", () => refreshSmm());
     if (sheetsEnabled()) await step("sheets", () => importAllSources(started + BUDGET_MS - 15_000));
   }
   if (kind === "backfill") {

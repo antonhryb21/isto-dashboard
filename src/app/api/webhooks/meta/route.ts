@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { after } from "next/server";
 import { ingestLead } from "@/lib/meta/leadgen";
-import { recordConversationWith } from "@/lib/meta/direct";
+import { incomingMessages, noteWebhookEvents, recordIncoming, type IgMessagingEvent } from "@/lib/meta/direct";
 
 /** Meta calls GET once to verify the webhook URL. */
 export function GET(request: NextRequest) {
@@ -21,7 +21,7 @@ type LeadgenPayload = {
     id?: string;
     changes?: { field: string; value: { leadgen_id?: string } }[];
     /** Instagram direct messages (object "instagram"). */
-    messaging?: { sender?: { id?: string }; recipient?: { id?: string }; message?: { is_echo?: boolean } }[];
+    messaging?: IgMessagingEvent[];
   }[];
 };
 
@@ -41,23 +41,18 @@ export async function POST(request: NextRequest) {
     .filter((c) => c.field === "leadgen" && c.value.leadgen_id)
     .map((c) => c.value.leadgen_id!);
 
-  // Someone wrote to the Instagram account: record their conversation (our own replies are echoes).
-  const writers = [
-    ...new Set(
-      (body.object === "instagram" ? (body.entry ?? []) : [])
-        .flatMap((e) => e.messaging ?? [])
-        .filter((m) => m.message && !m.message.is_echo && m.sender?.id)
-        .map((m) => m.sender!.id!),
-    ),
-  ];
+  // Instagram direct: record who wrote (our own replies arrive as echoes and are skipped).
+  const igEvents = body.object === "instagram" ? (body.entry ?? []).flatMap((e) => e.messaging ?? []) : [];
+  const incoming = incomingMessages(igEvents);
 
   // Answer Meta immediately; fetch lead details after the response is sent.
   after(async () => {
-    for (const id of writers) {
+    if (igEvents.length) await noteWebhookEvents(igEvents.length, incoming.length).catch((e) => console.error("direct state", e));
+    for (const ev of incoming) {
       try {
-        await recordConversationWith(id);
+        await recordIncoming(ev);
       } catch (e) {
-        console.error("direct conversation lookup failed", id, e);
+        console.error("direct record failed", e);
       }
     }
     for (const id of ids) {
@@ -68,5 +63,5 @@ export async function POST(request: NextRequest) {
       }
     }
   });
-  return NextResponse.json({ received: ids.length, messages: writers.length });
+  return NextResponse.json({ received: ids.length, messages: incoming.length });
 }

@@ -291,23 +291,14 @@ export async function recordDirectStatus(text: string) {
     });
 }
 
-/** Read direct and record the outcome; never throws, so the rest of the refresh goes on. */
+/** Direct comes from the webhook; this only reads how it is doing and records it for the report. Never throws. */
 export async function syncDirect(): Promise<{ ok: boolean; text: string }> {
-  const { syncIgConversations, InboxTooLargeError } = await import("@/lib/meta/direct");
+  const { directStatus } = await import("@/lib/meta/direct");
   let out: { ok: boolean; text: string };
   try {
-    const r = await syncIgConversations(40);
-    out = r.left
-      ? { ok: true, text: `прочитано ${r.added} нових розмов, ще ${r.left} — наступне оновлення продовжить` }
-      : { ok: true, text: `${r.conversations} розмов за 40 днів${r.conversations ? "" : " (Meta не віддала жодної — перевірте «Дозволити доступ до повідомлень» в Instagram)"}` };
+    out = { ok: true, text: await directStatus() };
   } catch (e) {
-    out =
-      e instanceof InboxTooLargeError
-        ? {
-            ok: true,
-            text: "Meta не встигає віддати список усіх розмов (тайм-аут). Нові розмови записуються через вебхук, щойно хтось пише в директ",
-          }
-        : { ok: false, text: `помилка Meta: ${e instanceof Error ? e.message : String(e)}` };
+    out = { ok: false, text: e instanceof Error ? e.message : String(e) };
   }
   await recordDirectStatus(out.text).catch(() => {});
   return out;
