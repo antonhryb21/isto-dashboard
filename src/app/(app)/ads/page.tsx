@@ -4,6 +4,7 @@ import { parseFilters } from "@/lib/filters";
 import { listRegions } from "@/lib/regions";
 import { adTotals, campaignTable, withCurrency } from "@/lib/queries";
 import { fmtInt, fmtMoney, fmtPct } from "@/lib/format";
+import { romiMath } from "@/lib/money";
 import { MIN_SAMPLE, adStatusLabel, objectiveLabel } from "@/lib/ad-labels";
 import { FilterBar } from "@/components/filter-bar";
 import { Empty, Kpi, SectionTitle } from "@/components/kpi";
@@ -13,12 +14,23 @@ type SP = Promise<Record<string, string | string[] | undefined>>;
 export default async function AdsPage({ searchParams }: { searchParams: SP }) {
   const sp = await searchParams;
   const { f, currencies } = await withCurrency(parseFilters(sp));
-  const [regions, rows, ad, adPrev] = await Promise.all([listRegions(), campaignTable(f), adTotals(f), adTotals(f, f.prevFrom, f.prevTo)]);
+  const [regions, rows, prevRows, ad, adPrev] = await Promise.all([
+    listRegions(),
+    campaignTable(f),
+    campaignTable({ ...f, from: f.prevFrom, to: f.prevTo }),
+    adTotals(f),
+    adTotals(f, f.prevFrom, f.prevTo),
+  ]);
   const regionName = Object.fromEntries(regions.map((r) => [r.code, r.name]));
   const cur = ad.currency;
   const leadRows = rows.filter((r) => r.isLeadCampaign);
   const reachRows = rows.filter((r) => !r.isLeadCampaign);
   const reachSpend = reachRows.reduce((a, r) => a + r.spend, 0);
+  const all = sumRows(rows, cur);
+  const allPrev = sumRows(prevRows, cur);
+  const leadTotal = sumRows(leadRows, cur);
+  const leadPrev = sumRows(prevRows.filter((r) => r.isLeadCampaign), cur);
+  const reachTotal = sumRows(reachRows, cur);
   const region = (code: string | null) => (code ? regionName[code] ?? code : <span className="text-faint" title="У назві кампанії немає слів жодного регіону. Додайте регіон або слова в Адмін → Регіони">без регіону</span>);
 
   return (
@@ -34,6 +46,30 @@ export default async function AdsPage({ searchParams }: { searchParams: SP }) {
         <Kpi label="Кліки" value={fmtInt(ad.linkClicks)} current={ad.linkClicks} previous={adPrev.linkClicks} hint={`CPC ${fmtMoney(ad.cpc, cur, 2)}`} />
         <Kpi label="Ліди (Meta)" value={fmtInt(ad.metaLeads)} current={ad.metaLeads} previous={adPrev.metaLeads} />
         <Kpi label="CPL (Meta)" value={fmtMoney(ad.cpl, cur)} current={ad.cpl} previous={adPrev.cpl} goodWhenDown />
+      </div>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Kpi label="CTR" value={fmtPct(ad.ctr, 2)} current={ad.ctr} previous={adPrev.ctr} hint="кліки ÷ покази" />
+        <Kpi label="CPM" value={fmtMoney(ad.cpm, cur, 1)} current={ad.cpm} previous={adPrev.cpm} goodWhenDown hint="за 1000 показів" />
+        <Kpi label="Взаємодії" value={fmtInt(all.engagement)} current={all.engagement} previous={allPrev.engagement} hint={all.engagement ? `${fmtMoney(ad.spend / all.engagement, cur, 2)} за взаємодію` : undefined} />
+        <Kpi label="Ліди CRM" value={fmtInt(all.crmTotal)} current={all.crmTotal} previous={allPrev.crmTotal} hint={all.crmTotal ? `${fmtMoney(leadTotal.spend / all.crmTotal, cur)} за лід` : undefined} />
+        <Kpi label="Якісні" value={fmtInt(all.qualified)} current={all.qualified} previous={allPrev.qualified} hint={all.crmTotal ? `${fmtPct(all.qualified / all.crmTotal, 0)} лідів CRM` : undefined} />
+        <Kpi
+          label="Ціна якісного"
+          value={all.qualified ? fmtMoney(leadTotal.spend / all.qualified, cur) : "—"}
+          current={all.qualified ? leadTotal.spend / all.qualified : undefined}
+          previous={allPrev.qualified ? leadPrev.spend / allPrev.qualified : undefined}
+          hint="витрати кампаній на ліди ÷ якісні"
+          goodWhenDown
+          accent
+        />
+        <Kpi label="Угоди" value={fmtInt(all.won)} current={all.won} previous={allPrev.won} hint={all.revenue ? `виручка ${fmtMoney(all.revenue, cur)}` : undefined} />
+        <Kpi
+          label="ROMI"
+          value={all.romi === null ? "—" : `${all.romi > 0 ? "+" : ""}${Math.round(all.romi * 100)}%`}
+          current={all.romi ?? undefined}
+          previous={allPrev.romi ?? undefined}
+          hint="(виручка − витрати) ÷ витрати"
+        />
       </div>
 
       {rows.length === 0 ? (
@@ -99,6 +135,24 @@ export default async function AdsPage({ searchParams }: { searchParams: SP }) {
                 </tr>
               ))}
             </tbody>
+            {leadRows.length > 1 && (
+              <tfoot>
+                <tr className="bg-panel-2 font-medium">
+                  <td>Разом</td>
+                  <td />
+                  <td className="num">{fmtMoney(leadTotal.spend, cur)}</td>
+                  <td className="num">{fmtPct(leadTotal.ctr, 2)}</td>
+                  <td className="num">{fmtInt(leadTotal.metaLeads)}</td>
+                  <td className="num">{leadTotal.metaLeads ? fmtMoney(leadTotal.spend / leadTotal.metaLeads, cur) : "—"}</td>
+                  <td className="num">{fmtInt(leadTotal.crmTotal)}</td>
+                  <td className="num">{fmtInt(leadTotal.qualified)}</td>
+                  <td className="num">{leadTotal.qualified ? fmtMoney(leadTotal.spend / leadTotal.qualified, cur) : "—"}</td>
+                  <td className="num">{leadTotal.won ? fmtInt(leadTotal.won) : "—"}</td>
+                  <td className="num">{leadTotal.revenue ? fmtMoney(leadTotal.revenue, cur) : "—"}</td>
+                  <td className="num"><Romi value={leadTotal.romi} /></td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
         )}
@@ -144,6 +198,21 @@ export default async function AdsPage({ searchParams }: { searchParams: SP }) {
                   </tr>
                 ))}
               </tbody>
+              {reachRows.length > 1 && (
+                <tfoot>
+                  <tr className="bg-panel-2 font-medium">
+                    <td>Разом</td>
+                    <td />
+                    <td />
+                    <td className="num">{fmtMoney(reachTotal.spend, cur)}</td>
+                    <td className="num">{fmtInt(reachTotal.impressions)}</td>
+                    <td className="num">{reachTotal.impressions ? fmtMoney((reachTotal.spend / reachTotal.impressions) * 1000, cur, 1) : "—"}</td>
+                    <td className="num">{fmtPct(reachTotal.ctr, 2)}</td>
+                    <td className="num">{fmtInt(reachTotal.engagement)}</td>
+                    <td className="num">{reachTotal.engagement ? fmtMoney(reachTotal.spend / reachTotal.engagement, cur, 2) : "—"}</td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         )}
@@ -161,6 +230,26 @@ export default async function AdsPage({ searchParams }: { searchParams: SP }) {
 export function Romi({ value }: { value: number | null }) {
   if (value === null) return <span className="text-faint">—</span>;
   return <span className={value >= 0 ? "text-good" : "text-bad"}>{`${value > 0 ? "+" : ""}${Math.round(value * 100)}%`}</span>;
+}
+
+type CampaignRow = Awaited<ReturnType<typeof campaignTable>>[number];
+
+/** Totals of a set of campaigns: sums, with rates recomputed from the sums (not averaged). */
+function sumRows(rows: CampaignRow[], currency: string) {
+  const t = { spend: 0, impressions: 0, linkClicks: 0, metaLeads: 0, engagement: 0, crmTotal: 0, qualified: 0, won: 0 };
+  const byCurrency: Record<string, number> = {};
+  for (const r of rows) {
+    t.spend += r.spend;
+    t.impressions += r.impressions;
+    t.linkClicks += r.linkClicks;
+    t.metaLeads += r.metaLeads;
+    t.engagement += r.engagement;
+    t.crmTotal += r.crm.total;
+    t.qualified += r.crm.qualified;
+    t.won += r.crm.won;
+    for (const [c, v] of Object.entries(r.crm.revenueByCurrency)) byCurrency[c] = (byCurrency[c] ?? 0) + v;
+  }
+  return { ...t, ctr: t.impressions ? t.linkClicks / t.impressions : 0, ...romiMath(t.spend, currency, byCurrency) };
 }
 
 function flat(sp: Record<string, string | string[] | undefined>) {
