@@ -31,7 +31,12 @@ const STATE_KEY = "ig_direct_webhook";
 
 /** Messages the person sent to us (not our own replies, not read receipts). */
 export function incomingMessages(events: IgMessagingEvent[]) {
-  return events.filter((e) => e.message && !e.message.is_echo && e.sender?.id);
+  return events.filter((e) => e.message && !e.message.is_echo && e.sender?.id && !isTestEvent(e));
+}
+
+/** The "Test" button in the app's Webhooks settings sends a sample with these made-up ids. */
+export function isTestEvent(e: IgMessagingEvent) {
+  return e.sender?.id === "12334" || e.recipient?.id === "23245";
 }
 
 /** The message replied to a story or shared a post or reel: the contact came from content. */
@@ -40,17 +45,18 @@ export function cameFromContent(e: IgMessagingEvent) {
 }
 
 /** Note that Instagram webhook events arrive at all (shown in the report when direct stays empty). */
-export async function noteWebhookEvents(total: number, incoming: number) {
+export async function noteWebhookEvents(total: number, incoming: number, test = false) {
   await db
     .insert(appState)
-    .values({ key: STATE_KEY, value: { lastAt: new Date().toISOString(), events: total, incoming } })
+    .values({ key: STATE_KEY, value: { lastAt: new Date().toISOString(), events: total, incoming, test } })
     .onConflictDoUpdate({
       target: appState.key,
       set: {
         value: sql`jsonb_build_object(
           'lastAt', ${new Date().toISOString()}::text,
           'events', coalesce((${appState.value}->>'events')::int, 0) + ${total},
-          'incoming', coalesce((${appState.value}->>'incoming')::int, 0) + ${incoming})`,
+          'incoming', coalesce((${appState.value}->>'incoming')::int, 0) + ${incoming},
+          'test', ${test})`,
         updatedAt: new Date(),
       },
     });
@@ -96,8 +102,9 @@ export async function directStatus(): Promise<string> {
   const [s] = await db.select().from(appState).where(eq(appState.key, STATE_KEY));
   const [n] = await db.select({ n: sql<number>`count(*)::int` }).from(igConversations);
   if (!s) return "Meta ще не надіслала жодної події директу. Перевірте підписку вебхука Instagram на «messages» і режим застосунку (Live)";
-  const v = s.value as { lastAt?: string; incoming?: number };
+  const v = s.value as { lastAt?: string; incoming?: number; test?: boolean };
   const when = v.lastAt ? new Date(v.lastAt).toLocaleString("uk-UA", { timeZone: "Europe/Kyiv", dateStyle: "short", timeStyle: "short" }) : "—";
+  if (v.test && !v.incoming) return `тестова подія з налаштувань Meta дійшла ${when} — вебхук працює; справжніх повідомлень ще не було`;
   return `остання подія директу: ${when}; вхідних повідомлень: ${v.incoming ?? 0}; контактів записано: ${n?.n ?? 0}`;
 }
 

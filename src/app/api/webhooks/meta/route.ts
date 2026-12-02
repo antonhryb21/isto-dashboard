@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { after } from "next/server";
 import { ingestLead } from "@/lib/meta/leadgen";
-import { incomingMessages, noteWebhookEvents, recordIncoming, type IgMessagingEvent } from "@/lib/meta/direct";
+import { incomingMessages, isTestEvent, noteWebhookEvents, recordIncoming, type IgMessagingEvent } from "@/lib/meta/direct";
 
 /** Meta calls GET once to verify the webhook URL. */
 export function GET(request: NextRequest) {
@@ -47,7 +47,7 @@ export async function POST(request: NextRequest) {
 
   // Answer Meta immediately; fetch lead details after the response is sent.
   after(async () => {
-    if (igEvents.length) await noteWebhookEvents(igEvents.length, incoming.length).catch((e) => console.error("direct state", e));
+    if (igEvents.length) await noteWebhookEvents(igEvents.length, incoming.length, igEvents.every(isTestEvent)).catch((e) => console.error("direct state", e));
     for (const ev of incoming) {
       try {
         await recordIncoming(ev);
