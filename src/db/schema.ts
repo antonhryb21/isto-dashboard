@@ -399,6 +399,8 @@ export const igStories = pgTable("ig_stories", {
   id: text("id").primaryKey(),
   mediaType: text("media_type"),
   publishedAt: timestamp("published_at", { withTimezone: true }).notNull(),
+  /** Views as last seen while the story was live (the API stops answering after 24 hours). */
+  views: integer("views"),
 });
 
 /** Instagram direct conversations with when they started, so the SMM report can count new contacts per month. */

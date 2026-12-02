@@ -1,0 +1,1 @@
+ALTER TABLE "ig_stories" ADD COLUMN "views" integer;

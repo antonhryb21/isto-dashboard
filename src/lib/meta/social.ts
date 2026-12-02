@@ -320,10 +320,19 @@ async function syncIgStories(ig: string) {
   try {
     const stories = await graphAll<{ id: string; media_type?: string; timestamp: string }>(`${ig}/stories`, { fields: "id,media_type,timestamp", limit: 100 });
     for (const st of stories) {
+      // Views keep growing while the story is live; the last value seen is what the SMM report counts.
+      let views: number | null = null;
+      try {
+        const r = await graph<{ data: { name: string; values?: { value: number }[]; total_value?: { value: number } }[] }>(`${st.id}/insights`, { metric: "views" });
+        const row = r.data.find((d) => d.name === "views");
+        views = row?.total_value?.value ?? row?.values?.[0]?.value ?? null;
+      } catch {
+        /* insights not ready yet or not available for this story */
+      }
       await db
         .insert(igStories)
-        .values({ id: st.id, mediaType: st.media_type ?? null, publishedAt: new Date(st.timestamp) })
-        .onConflictDoNothing();
+        .values({ id: st.id, mediaType: st.media_type ?? null, publishedAt: new Date(st.timestamp), views })
+        .onConflictDoUpdate({ target: igStories.id, set: views === null ? { mediaType: st.media_type ?? null } : { views } });
     }
   } catch (e) {
     console.warn("[instagram] stories unavailable:", e instanceof Error ? e.message : e);

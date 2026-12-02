@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, desc, eq, gte, isNotNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { accountSnapshots, adInsightsDaily, igStories, smmMonths, socialPosts } from "@/db/schema";
+import { accountSnapshots, adInsightsDaily, igStories, smmMonths, socialPostSnapshots, socialPosts } from "@/db/schema";
 import { META } from "@/lib/config";
 import { localDate } from "@/lib/dates";
 import { graph } from "@/lib/meta/client";
@@ -16,6 +16,17 @@ function withSplit(d: SmmData, own: SmmData): SmmData {
   return out;
 }
 
+/** When organic views were typed in from Business Suite, say how far the automatic estimate was. */
+function compareNote(notes: Record<string, string>, data: SmmData, own: SmmData) {
+  if (own.viewsOrganic === undefined || data.viewsOrganic === undefined || !own.viewsOrganic) return notes;
+  const diff = (data.viewsOrganic - own.viewsOrganic) / own.viewsOrganic;
+  const f = new Intl.NumberFormat("uk-UA");
+  return {
+    ...notes,
+    viewsOrganic: `Вписано з Business Suite. Автоматична оцінка: ${f.format(data.viewsOrganic)} (${diff > 0 ? "+" : ""}${Math.round(diff * 100)}%)`,
+  };
+}
+
 /** All months, oldest first, with hand-typed values laid over what was loaded. */
 export async function loadSmm(): Promise<SmmRow[]> {
   const rows = await db.select().from(smmMonths).orderBy(asc(smmMonths.month));
@@ -24,7 +35,7 @@ export async function loadSmm(): Promise<SmmRow[]> {
     month: r.month,
     source: r.source === "report" ? "report" : "meta",
     d: withSplit({ ...(r.data as SmmData), ...(r.overrides as SmmData) }, r.overrides as SmmData),
-    notes: r.notes ?? {},
+    notes: compareNote(r.notes ?? {}, r.data as SmmData, r.overrides as SmmData),
     manual: Object.keys(r.overrides ?? {}),
     partial: r.month >= current,
   }));
@@ -97,29 +108,38 @@ async function igMonth(since: number, until: number) {
   return { values: out, notes };
 }
 
-/** Instagram impressions bought in the ad accounts: the paid part of views. */
-async function paidInstagramImpressions(from: string, to: string) {
-  let total = 0;
-  let any = false;
-  for (const id of META.adAccountIds) {
-    try {
-      const r = await graph<{ data: { publisher_platform: string; impressions: string }[] }>(`act_${id}/insights`, {
-        level: "account",
-        fields: "impressions",
-        breakdowns: "publisher_platform",
-        time_range: JSON.stringify({ since: from, until: to }),
-      });
-      for (const row of r.data) {
-        if (row.publisher_platform === "instagram") {
-          total += Number(row.impressions) || 0;
-          any = true;
-        }
-      }
-    } catch (e) {
-      console.warn("[smm] paid impressions:", e instanceof Error ? e.message : e);
-    }
-  }
-  return any ? total : null;
+/**
+ * Organic views of a month, from the dashboard's own daily snapshots of every post's insights: for each post,
+ * its views at the end of the month minus its views at the end of the month before (0 if published this month),
+ * plus the views of the month's stories. Post and story insights in the API carry no paid views, so the rest
+ * of the account's views is the paid part.
+ */
+async function organicViews(fromIso: string, toIso: string, fromDay: string, toDay: string) {
+  const [posts] = await db.execute<{ views: string | null; posts: string }>(sql`
+    with last_in as (
+      select distinct on (s.post_id) s.post_id, (s.metrics->>'views')::bigint as views
+      from ${socialPostSnapshots} s join ${socialPosts} p on p.id = s.post_id and p.platform = 'ig'
+      where s.date >= ${fromDay} and s.date < ${toDay} and s.metrics->>'views' is not null
+      order by s.post_id, s.date desc
+    ),
+    last_before as (
+      select distinct on (s.post_id) s.post_id, (s.metrics->>'views')::bigint as views
+      from ${socialPostSnapshots} s
+      where s.post_id in (select post_id from last_in) and s.date < ${fromDay} and s.metrics->>'views' is not null
+      order by s.post_id, s.date desc
+    )
+    select sum(greatest(0, i.views - coalesce(b.views, case when p.published_at >= ${fromIso}::timestamptz then 0 else i.views end)))::text as views,
+           count(*)::text as posts
+    from last_in i
+    join ${socialPosts} p on p.id = i.post_id
+    left join last_before b on b.post_id = i.post_id
+  `).then((r) => ("rows" in r ? (r.rows as { views: string | null; posts: string }[]) : (r as unknown as { views: string | null; posts: string }[])));
+  const [stories] = await db
+    .select({ views: sql<string | null>`sum(${igStories.views})::text`, n: sql<number>`count(${igStories.views})::int` })
+    .from(igStories)
+    .where(and(gte(igStories.publishedAt, new Date(fromIso)), lt(igStories.publishedAt, new Date(toIso))));
+  if (!Number(posts?.posts)) return null;
+  return { views: Number(posts?.views ?? 0) + Number(stories?.views ?? 0), posts: Number(posts?.posts), stories: stories?.n ?? 0 };
 }
 
 /** Share of followers by city and the male/female split, as Instagram shows them today. */
@@ -189,7 +209,6 @@ export async function refreshSmmMonth(month: string) {
   const to = `${nextMonth(month)}-01`;
   const today = localDate();
   const running = today < to;
-  const lastDay = running ? today : new Date(Date.parse(to) - 86_400_000).toISOString().slice(0, 10);
 
   const since = unix(monthStart(month));
   const until = running ? Math.floor(Date.now() / 1000) : unix(monthStart(nextMonth(month)));
@@ -222,7 +241,7 @@ export async function refreshSmmMonth(month: string) {
     .from(igStories)
     .where(and(gte(igStories.publishedAt, new Date(monthStart(month))), lt(igStories.publishedAt, new Date(monthStart(nextMonth(month))))));
 
-  const paid = await paidInstagramImpressions(from, lastDay);
+  const organic = await organicViews(monthStart(month), monthStart(nextMonth(month)), from, to);
   const direct = await directForMonth(monthStart(month), monthStart(nextMonth(month)));
   if (direct) {
     notes.directFromContent = "З контенту — розмови, що почалися з відповіді на сторіс або поширеного допису";
@@ -236,15 +255,13 @@ export async function refreshSmmMonth(month: string) {
   const lastStatus = (existing?.notes as Record<string, string> | undefined)?.directStatus;
   if (lastStatus) notes.directStatus = lastStatus;
   const viewsTotal = v.views ?? null;
-  // The API has no organic/paid split of views (Business Suite shows it, the API does not). Ad impressions on
-  // Instagram are an estimate that runs ~20% above Business Suite's "from ads", so it is used only when it fits.
-  const viewsPaid = paid !== null && viewsTotal !== null && paid < viewsTotal * 0.97 ? paid : null;
-  notes.viewsPaid =
-    viewsPaid !== null
-      ? "≈ оцінка: покази в Instagram з рекламних кабінетів. Точні цифри — в Meta Business Suite → Статистика → Обзор контенту (розбивка «Органічні та рекламні»); впишіть їх у «Ручні дані»"
-      : "Розбивки на органіку й рекламу в API немає. Візьміть цифри з Meta Business Suite → Статистика → Обзор контенту і впишіть у «Ручні дані»";
-  if (v.profile_views === undefined) notes.profileVisits = "Meta більше не віддає відвідування профілю через API — впишіть з Instagram вручну";
-  notes.stories = "Сторіс рахуються з моменту, коли дашборд почав їх записувати (API показує сторіс лише 24 години)";
+  // The API has no organic/paid split of account views; organic comes from post and story insights (see organicViews).
+  const viewsOrganic = organic && viewsTotal !== null ? Math.min(organic.views, viewsTotal) : null;
+  const viewsPaid = viewsOrganic !== null && viewsTotal !== null ? viewsTotal - viewsOrganic : null;
+  notes.viewsOrganic = organic
+    ? `≈ оцінка: приріст переглядів ${organic.posts} дописів за місяць + перегляди ${organic.stories} сторіс. Точні цифри — у Meta Business Suite → Статистика → Обзор контенту; їх можна вписати в «Ручні дані»`
+    : "Немає щоденної статистики дописів за цей місяць. Цифри з Meta Business Suite можна вписати в «Ручні дані»";
+  if (viewsPaid !== null) notes.viewsPaid = "≈ оцінка: усі перегляди мінус органіка";
 
   const data: SmmData = {
     followersStart: followersStart ?? undefined,
@@ -254,8 +271,8 @@ export async function refreshSmmMonth(month: string) {
     profileVisits: v.profile_views,
     viewsTotal: viewsTotal ?? undefined,
     viewsPaid: viewsPaid ?? undefined,
-    viewsEstimated: viewsPaid !== null ? true : undefined,
-    viewsOrganic: viewsPaid !== null && viewsTotal !== null ? viewsTotal - viewsPaid : undefined,
+    viewsEstimated: viewsOrganic !== null ? true : undefined,
+    viewsOrganic: viewsOrganic ?? undefined,
     reach: v.reach,
     likes: v.likes,
     comments: v.comments,

@@ -92,7 +92,8 @@ export async function runSync(kind: SyncKind, opts: { months?: number } = {}) {
     await step("insights", () => syncInsights(day(30), day(0)));
     await step("metaLeads", () => syncMetaLeads(3));
     await step("structure", () => syncAdStructure());
-    await step("instagram", () => syncInstagram(30));
+    // 90 days of post insights: the SMM report counts organic views as the growth of every recent post's views.
+    await step("instagram", () => syncInstagram(90));
     await step("facebook", () => syncFacebook(30));
     await step("competitors", () => syncCompetitors(2));
     await step("smm", async () => {
