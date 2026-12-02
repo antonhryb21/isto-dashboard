@@ -8,6 +8,14 @@ import { graph } from "@/lib/meta/client";
 import { directForMonth } from "@/lib/meta/direct";
 import { MANUAL_FIELDS, nextMonth, prevMonth, type SmmData, type SmmRow } from "@/lib/smm-calc";
 
+/** Organic/paid views typed in from Meta Business Suite are exact; the total follows them. */
+function withSplit(d: SmmData, own: SmmData): SmmData {
+  if (own.viewsOrganic === undefined && own.viewsPaid === undefined) return d;
+  const out = { ...d, viewsEstimated: false };
+  if (out.viewsOrganic !== undefined && out.viewsPaid !== undefined) out.viewsTotal = out.viewsOrganic + out.viewsPaid;
+  return out;
+}
+
 /** All months, oldest first, with hand-typed values laid over what was loaded. */
 export async function loadSmm(): Promise<SmmRow[]> {
   const rows = await db.select().from(smmMonths).orderBy(asc(smmMonths.month));
@@ -15,7 +23,7 @@ export async function loadSmm(): Promise<SmmRow[]> {
   return rows.map((r) => ({
     month: r.month,
     source: r.source === "report" ? "report" : "meta",
-    d: { ...(r.data as SmmData), ...(r.overrides as SmmData) },
+    d: withSplit({ ...(r.data as SmmData), ...(r.overrides as SmmData) }, r.overrides as SmmData),
     notes: r.notes ?? {},
     manual: Object.keys(r.overrides ?? {}),
     partial: r.month >= current,
@@ -228,8 +236,13 @@ export async function refreshSmmMonth(month: string) {
   const lastStatus = (existing?.notes as Record<string, string> | undefined)?.directStatus;
   if (lastStatus) notes.directStatus = lastStatus;
   const viewsTotal = v.views ?? null;
-  const viewsPaid = paid !== null && viewsTotal !== null ? Math.min(paid, viewsTotal) : null;
-  if (viewsPaid !== null) notes.viewsPaid = "Реклама — покази в Instagram з рекламних кабінетів; органіка — решта переглядів";
+  // The API has no organic/paid split of views (Business Suite shows it, the API does not). Ad impressions on
+  // Instagram are an estimate that runs ~20% above Business Suite's "from ads", so it is used only when it fits.
+  const viewsPaid = paid !== null && viewsTotal !== null && paid < viewsTotal * 0.97 ? paid : null;
+  notes.viewsPaid =
+    viewsPaid !== null
+      ? "≈ оцінка: покази в Instagram з рекламних кабінетів. Точні цифри — в Meta Business Suite → Статистика → Обзор контенту (розбивка «Органічні та рекламні»); впишіть їх у «Ручні дані»"
+      : "Розбивки на органіку й рекламу в API немає. Візьміть цифри з Meta Business Suite → Статистика → Обзор контенту і впишіть у «Ручні дані»";
   if (v.profile_views === undefined) notes.profileVisits = "Meta більше не віддає відвідування профілю через API — впишіть з Instagram вручну";
   notes.stories = "Сторіс рахуються з моменту, коли дашборд почав їх записувати (API показує сторіс лише 24 години)";
 
@@ -241,6 +254,7 @@ export async function refreshSmmMonth(month: string) {
     profileVisits: v.profile_views,
     viewsTotal: viewsTotal ?? undefined,
     viewsPaid: viewsPaid ?? undefined,
+    viewsEstimated: viewsPaid !== null ? true : undefined,
     viewsOrganic: viewsPaid !== null && viewsTotal !== null ? viewsTotal - viewsPaid : undefined,
     reach: v.reach,
     likes: v.likes,

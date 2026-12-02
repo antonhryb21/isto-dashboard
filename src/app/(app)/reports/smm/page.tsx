@@ -62,7 +62,7 @@ const SECTIONS: { id: string; title: string; sub?: string; cols: Col[] }[] = [
     title: "Перегляди й охоплення",
     sub: "До серпня 2025 Meta не розділяла перегляди на органіку й рекламу: для тих місяців розподіл оцінено (≈) за середньою часткою серпня–грудня 2025 (67,5% реклама).",
     cols: [
-      { label: "Органіка", month: (d) => n(d.viewsOrganic), total: (t) => t.viewsOrganic },
+      { label: "Органіка", month: (d) => n(d.viewsOrganic), total: (t) => t.viewsOrganic, note: "viewsOrganic" },
       { label: "Реклама", month: (d) => n(d.viewsPaid), total: (t) => t.viewsPaid, note: "viewsPaid" },
       { label: "Всього переглядів", month: (d) => n(d.viewsTotal), total: (t) => t.viewsTotal, note: "viewsTotal", strong: true },
       { label: "Охоплення", month: (d) => n(d.reach), total: (t) => t.reach, note: "reach", trend: "up" },

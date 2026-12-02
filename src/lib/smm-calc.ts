@@ -74,6 +74,8 @@ export const MANUAL_FIELDS: { key: SmmField; label: string }[] = [
   { key: "profileVisits", label: "Відвідування профілю" },
   { key: "stories", label: "Сторіс" },
   { key: "followersEnd", label: "Підписники на кінець місяця" },
+  { key: "viewsOrganic", label: "Перегляди: органіка" },
+  { key: "viewsPaid", label: "Перегляди: реклама" },
 ];
 
 const MONTHS = ["Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень", "Липень", "Серпень", "Вересень", "Жовтень", "Листопад", "Грудень"];
