@@ -1,8 +1,8 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { after, NextResponse, type NextRequest } from "next/server";
 import { timingSafeEqual } from "node:crypto";
-import { leadById } from "@/lib/leads";
+import { leadById, leadByMetaId } from "@/lib/leads";
 import { parseBotLeadId } from "@/lib/lead-source";
-import { registerTelegramCard } from "@/lib/telegram-cards";
+import { registerTelegramCard, syncTelegramCards } from "@/lib/telegram-cards";
 
 /**
  * The lead bot (n8n) tells the dashboard about a card it has just posted, so that a status
@@ -15,6 +15,8 @@ import { registerTelegramCard } from "@/lib/telegram-cards";
  *
  * lead_id is the Meta lead id, or "w:<CRM id>" for a website form lead.
  * A Meta lead does not have to be in the CRM yet. Sending the same card again changes nothing.
+ * When the lead already has a status or comments (a card posted again, e.g. into another group),
+ * they are written onto the new card right away.
  */
 export async function POST(request: NextRequest) {
   const token = process.env.LEADS_API_TOKEN ?? "";
@@ -46,5 +48,10 @@ export async function POST(request: NextRequest) {
   if (typeof body.text !== "string" || !body.text.trim()) return NextResponse.json({ ok: false, error: "text is required" }, { status: 400 });
 
   await registerTelegramCard({ metaLeadId: leadId, chatId, messageId, text: body.text, replyMarkup: body.reply_markup });
+  const lead = ref.kind === "crm" ? await leadById(ref.id) : await leadByMetaId(leadId);
+  if (lead) {
+    const id = lead.id;
+    after(() => syncTelegramCards(id));
+  }
   return NextResponse.json({ ok: true });
 }
