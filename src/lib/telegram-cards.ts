@@ -5,13 +5,32 @@ import { leadEvents, leadTelegramCards, leads, users } from "@/db/schema";
 import { statusLabel } from "@/lib/statuses";
 import { authorLabel, buildCardText, stripStatusBlocks, withCommentButton, type CardEntry } from "@/lib/telegram-cards-format";
 
-/** Token of the bot that posts the lead cards (the n8n bot). Only that bot can edit its messages. */
-function botToken() {
-  return process.env.TELEGRAM_LEADS_BOT_TOKEN ?? "";
+/**
+ * Tokens of the bots that post the lead cards (n8n): Dubai, then Romania. Only the bot that sent
+ * a card can edit it, so each card is tried with these in turn.
+ */
+function botTokens() {
+  return [process.env.TELEGRAM_LEADS_BOT_TOKEN, process.env.TELEGRAM_LEADS_BOT_TOKEN_RO].map((t) => (t ?? "").trim()).filter(Boolean);
 }
 
 export function telegramCardsEnabled() {
-  return Boolean(botToken());
+  return botTokens().length > 0;
+}
+
+/** Edit one card, with whichever lead bot sent it. */
+async function editCard(tokens: string[], payload: Record<string, unknown>) {
+  let last = "";
+  for (const token of tokens) {
+    const res = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = (await res.json().catch(() => ({}))) as { ok?: boolean; description?: string };
+    if (body.ok || /not modified/i.test(body.description ?? "")) return null;
+    last = body.description ?? String(res.status);
+  }
+  return last || "no bot token";
 }
 
 /** Remember a card the bot posted. Repeating it for the same message changes nothing. */
@@ -45,8 +64,8 @@ export type CardSyncResult = { updated: number; errors?: string[]; skipped?: str
  */
 export async function syncTelegramCards(leadId: string, skip?: { chatId: string; messageId: number }): Promise<CardSyncResult> {
   try {
-    const token = botToken();
-    if (!token) return { updated: 0, skipped: "TELEGRAM_LEADS_BOT_TOKEN не задано" };
+    const tokens = botTokens();
+    if (!tokens.length) return { updated: 0, skipped: "TELEGRAM_LEADS_BOT_TOKEN не задано" };
 
     const [lead] = await db.select({ metaLeadId: leads.metaLeadId }).from(leads).where(eq(leads.id, leadId)).limit(1);
     if (!lead?.metaLeadId) return { updated: 0 };
@@ -59,21 +78,16 @@ export async function syncTelegramCards(leadId: string, skip?: { chatId: string;
     let updated = 0;
     const errors: string[] = [];
     for (const c of targets) {
-      const res = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          chat_id: c.chatId,
-          message_id: c.messageId,
-          text: buildCardText(c.baseText, changes),
-          parse_mode: "HTML",
-          disable_web_page_preview: true,
-          ...(c.replyMarkup ? { reply_markup: withCommentButton(c.replyMarkup) } : {}),
-        }),
+      const error = await editCard(tokens, {
+        chat_id: c.chatId,
+        message_id: c.messageId,
+        text: buildCardText(c.baseText, changes),
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        ...(c.replyMarkup ? { reply_markup: withCommentButton(c.replyMarkup) } : {}),
       });
-      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; description?: string };
-      if (body.ok || /not modified/i.test(body.description ?? "")) updated++;
-      else errors.push(`${c.chatId}/${c.messageId}: ${body.description ?? res.status}`);
+      if (error) errors.push(`${c.chatId}/${c.messageId}: ${error}`);
+      else updated++;
     }
     if (errors.length) console.error("telegram card sync", leadId, errors);
     return { updated, ...(errors.length ? { errors } : {}) };
